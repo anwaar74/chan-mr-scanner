@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir \"C:\\\\Users\\\\pc\\\\Documents\\\\Quant Series 2026\\\\chan-mr-scanner\" /b)",
+      "Bash(C:\\\\Users\\\\pc\\\\Documents\\\\Quant Series 2026\\\\chan-mr-scanner\\\\backend\\\\.venv\\\\Scripts\\\\python.exe *)",
+      "Bash(\".venv\\\\Scripts\\\\uvicorn.exe\" main:app --reload --port 8000)",
+      "Bash(npm run *)",
+      "Bash(\".venv\\\\Scripts\\\\python.exe\" -m uvicorn main:app --port 8000)",
+      "Bash(echo \"EXIT: $?\")",
+      "Bash(\".venv\\\\Scripts\\\\python.exe\" -c \"import main\")",
+      "Bash(\".venv\\\\Scripts\\\\python.exe\" -m uvicorn main:app --reload --port 8000)",
+      "Bash(curl -s http://localhost:8000/)",
+      "Bash(curl *)",
+      "PowerShell(Get-Process *)",
+      "Bash(Get-ChildItem -Recurse \"C:\\\\Users\\\\pc\\\\Documents\\\\Quant Series 2026\\\\chan-mr-scanner\")",
+      "Bash(Select-Object FullName)"
+    ]
+  }
+}

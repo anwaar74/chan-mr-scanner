@@ -1,0 +1,27 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:       #07090f;
+  --bg2:      #0d1117;
+  --bg3:      #111827;
+  --border:   #1e2d3d;
+  --border2:  #243447;
+  --text:     #94a3b8;
+  --text2:    #cbd5e1;
+  --text3:    #e2e8f0;
+  --accent:   #06b6d4;
+  --accent2:  #22d3ee;
+  --pass:     #34d399;
+  --fail:     #f87171;
+  --pass-bg:  rgba(52,211,153,0.06);
+  --fail-bg:  rgba(248,113,113,0.06);
+  --mono:     'IBM Plex Mono', monospace;
+  --sans:     'IBM Plex Sans', sans-serif;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--bg); color: var(--text); font-family: var(--mono); }
+
+.app { min-height: 100vh; }

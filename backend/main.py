@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import threading
 import time
 import requests
+import yfinance as yf
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -54,16 +55,12 @@ def to_eodhd_code(ticker: str) -> str:
         return f"{ticker}.US"
 
 # ── Data fetch ────────────────────────────────────────────────────────────────
-def get_history(ticker: str, lookback: int = 252) -> pd.DataFrame:
+def _fetch_from_eodhd(ticker: str, lookback: int) -> pd.DataFrame | None:
     """
-    Fetch daily OHLCV from EODHD REST API.
-    Caches results for 24 h to reduce API calls.
-    Returns DataFrame with Close, Volume columns.
+    Try to fetch from EODHD.
+    Returns a DataFrame on success, None if the ticker is unknown (404)
+    or has no historical data, raises on other HTTP errors.
     """
-    cached = cache_get(ticker)
-    if cached is not None:
-        return cached.tail(lookback)
-
     code       = to_eodhd_code(ticker)
     end_date   = datetime.today().strftime("%Y-%m-%d")
     start_date = (datetime.today() - timedelta(days=lookback + 120)).strftime("%Y-%m-%d")
@@ -79,11 +76,17 @@ def get_history(ticker: str, lookback: int = 252) -> pd.DataFrame:
         },
         timeout=30,
     )
+
+    # 404 → ticker not in EODHD at all
+    if resp.status_code == 404:
+        return None
+
     resp.raise_for_status()
     data = resp.json()
 
+    # Empty array → ticker exists in EODHD but has no history yet
     if not data:
-        raise ValueError(f"No data returned for {ticker}")
+        return None
 
     df = pd.DataFrame(data)[["date", "close", "volume"]].copy()
     df.columns = ["Date", "Close", "Volume"]
@@ -91,9 +94,88 @@ def get_history(ticker: str, lookback: int = 252) -> pd.DataFrame:
     df["Close"]  = pd.to_numeric(df["Close"],  errors="coerce")
     df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce")
     df = df.set_index("Date").dropna().tail(lookback)
+    return df if len(df) >= 1 else None
+
+
+def _fetch_from_yahoo(ticker: str, lookback: int) -> pd.DataFrame | None:
+    """
+    Fetch daily OHLCV from Yahoo Finance for .KL (Bursa) tickers.
+    The Yahoo ticker keeps the .KL suffix unchanged.
+    Returns a DataFrame on success, None if no data found.
+    """
+    # Normalise to Yahoo format: 0821EA.KL stays as-is; bare 0821EA → 0821EA.KL
+    if ticker.endswith(".KL"):
+        yf_symbol = ticker
+    elif ticker.endswith(".KLSE"):
+        yf_symbol = ticker.replace(".KLSE", ".KL")
+    else:
+        return None  # only fall back to Yahoo for Bursa tickers
+
+    start_date = (datetime.today() - timedelta(days=lookback + 120)).strftime("%Y-%m-%d")
+    end_date   = datetime.today().strftime("%Y-%m-%d")
+
+    hist = yf.download(
+        yf_symbol,
+        start=start_date,
+        end=end_date,
+        auto_adjust=True,
+        progress=False,
+    )
+
+    if hist.empty:
+        return None
+
+    # yfinance returns multi-level columns when downloading single ticker
+    if isinstance(hist.columns, pd.MultiIndex):
+        hist.columns = hist.columns.get_level_values(0)
+
+    hist = hist[["Close", "Volume"]].copy()
+    hist.index = pd.to_datetime(hist.index)
+    hist["Close"]  = pd.to_numeric(hist["Close"],  errors="coerce")
+    hist["Volume"] = pd.to_numeric(hist["Volume"], errors="coerce")
+    hist = hist.dropna().tail(lookback)
+    return hist if len(hist) >= 1 else None
+
+
+def get_history(ticker: str, lookback: int = 252) -> pd.DataFrame:
+    """
+    Fetch daily OHLCV with automatic source fallback:
+      1. Local 24-hour cache
+      2. EODHD REST API (primary)
+      3. Yahoo Finance (fallback for .KL tickers not covered by EODHD)
+    Returns DataFrame with Close, Volume columns (indexed by Date).
+    Raises ValueError if no data is available from any source.
+    """
+    cached = cache_get(ticker)
+    if cached is not None:
+        return cached.tail(lookback)
+
+    # ── Primary: EODHD ────────────────────────────────────────────────────────
+    df = _fetch_from_eodhd(ticker, lookback)
+
+    # ── Fallback: Yahoo Finance (Bursa tickers only) ──────────────────────────
+    if df is None:
+        is_bursa = ticker.endswith(".KL") or ticker.endswith(".KLSE")
+        if is_bursa:
+            df = _fetch_from_yahoo(ticker, lookback)
+            if df is not None:
+                source_tag = "Yahoo Finance"  # noqa: F841 (informational)
+        if df is None:
+            if is_bursa:
+                raise ValueError(
+                    f"No data available for {ticker} on EODHD or Yahoo Finance. "
+                    "The ETF may be too new, delisted, or not yet covered by either source."
+                )
+            else:
+                raise ValueError(
+                    f"No data returned for {ticker} on EODHD. "
+                    "Verify the ticker symbol and exchange suffix (e.g. AAPL, 0005.HK)."
+                )
 
     if len(df) < 30:
-        raise ValueError(f"Only {len(df)} bars available for {ticker}")
+        raise ValueError(
+            f"Only {len(df)} bars available for {ticker} — need at least 30 for MR tests."
+        )
 
     cache_set(ticker, df)
     return df
@@ -275,16 +357,32 @@ def scan(req: ScanRequest):
 
 @app.get("/debug/{ticker}")
 def debug_ticker(ticker: str, lookback: int = 30):
-    """Debug: raw EODHD data for a ticker."""
+    """Debug: fetch data for a ticker and show source + diagnostics."""
     try:
-        df      = get_history(ticker, lookback=lookback + 10)
-        df      = df.tail(lookback)
+        # Detect actual source by probing EODHD first
+        eodhd_df = _fetch_from_eodhd(ticker, lookback + 10)
+        if eodhd_df is not None and len(eodhd_df) >= 1:
+            source = "EODHD"
+            df = eodhd_df.tail(lookback)
+        else:
+            yf_df = _fetch_from_yahoo(ticker, lookback + 10)
+            if yf_df is not None and len(yf_df) >= 1:
+                source = "Yahoo Finance"
+                df = yf_df.tail(lookback)
+            else:
+                return {
+                    "ticker":      ticker,
+                    "eodhd_code":  to_eodhd_code(ticker),
+                    "source":      "none",
+                    "error":       "No data found on EODHD or Yahoo Finance",
+                }
+
         volumes = df["Volume"].values.astype(float)
         closes  = df["Close"].values.astype(float)
         return {
             "ticker":         ticker,
             "eodhd_code":     to_eodhd_code(ticker),
-            "source":         "EODHD",
+            "source":         source,
             "bars":           len(df),
             "last_close":     round(float(closes[-1]), 4),
             "last_5_closes":  [round(float(c), 4) for c in closes[-5:]],
@@ -339,10 +437,15 @@ def get_tickers(market: str):
             "2834.HK",  # iShares Core MSCI Pacific ex Japan ETF
             "9067.HK",  # CSOP US Dollar Money Market ETF
         ],
-        # Bursa Malaysia Shariah i-ETFs (EODHD-verified)
+        # Bursa Malaysia Shariah i-ETFs
+        # EODHD covers 0827EA / 0828EA; the rest fall back to Yahoo Finance.
+        # 0826EA has no data on either source and is excluded.
         "MY": [
+            "0821EA.KL",  # (Yahoo Finance fallback)
+            "0824EA.KL",  # (Yahoo Finance fallback)
             "0827EA.KL",  # Eq8 DJ US Titans 50
             "0828EA.KL",  # TradePlus Shariah Gold Tracker
+            "0839EA.KL",  # (Yahoo Finance fallback)
         ],
         # US-listed Shariah-compliant ETFs
         "US": [
